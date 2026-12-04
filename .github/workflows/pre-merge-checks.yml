@@ -70,7 +70,7 @@ jobs:
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
                     --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')"
           RESULT=none
-          [[ "$DESC" == *" vs ${BASE_REF}" ]] && RESULT="${DESC%% vs *}"
+          [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && RESULT="${DESC##*: }"
           NEED=false
           [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && NEED=true
           RUN=false
@@ -143,7 +143,8 @@ jobs:
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/changes/preview"
           if ! gh api "repos/${GITHUB_REPOSITORY}/contents/.changes/preview/${PR}.json?ref=${HEAD_SHA}" \
-               -H 'Accept: application/vnd.github.raw' > "${RUNNER_TEMP}/changes/preview/${PR}.json" 2>/dev/null; then
+               -H 'Accept: application/vnd.github.raw' > "${RUNNER_TEMP}/changes/preview/${PR}.json" 2> "${RUNNER_TEMP}/fragment.err"; then
+            grep -q 'HTTP 404' "${RUNNER_TEMP}/fragment.err" || { cat "${RUNNER_TEMP}/fragment.err" >&2; exit 1; }
             rm -f "${RUNNER_TEMP}/changes/preview/${PR}.json"
           fi
           gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" \
@@ -180,7 +181,7 @@ jobs:
         id: head
         run: |
           set -uo pipefail
-          CURRENT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null || echo "$HEAD_SHA $BASE_REF")"
+          CURRENT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')" || exit 1
           if [[ "$CURRENT" != "$HEAD_SHA $BASE_REF" ]]; then
             echo "stale=true" >> "$GITHUB_OUTPUT"
             echo "::notice::#${PR} is now at ${CURRENT}; this run is for ${HEAD_SHA} ${BASE_REF} and writes nothing"
@@ -201,8 +202,8 @@ jobs:
           elif [[ "$ABI_RESULT" == "success" || "$ABI_RESULT" == "failure" ]]; then FRESH=error; fi
           PREV=none
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                    --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description' 2>/dev/null || true)"
-          [[ "$DESC" == *" vs ${BASE_REF}" ]] && PREV="${DESC%% vs *}"
+                    --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')" || exit 1
+          [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && PREV="${DESC##*: }"
           if [[ "$FRESH" == "none" || "$FRESH" == "$PREV" ]]; then
             echo "apply=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -226,26 +227,28 @@ jobs:
           RECORD: ${{ steps.plan.outputs.record }}
         run: |
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f state=success -f context=pre-merge/abi-verdict -f "description=${RECORD} vs ${BASE_REF}" > /dev/null
+            -f state=success -f context=pre-merge/abi-verdict -f "description=ABI against ${BASE_REF}: ${RECORD}" > /dev/null
 
       - name: Withdraw the approval after a code change
+        id: withdraw
         if: ${{ !cancelled() && steps.head.outputs.stale != 'true' && env.NEEDS_APPROVAL == 'true' && env.CODE_CHANGED == 'true' && env.APPROVAL_LABEL != '' }}
-        run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$APPROVAL_LABEL" || true
+        run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$APPROVAL_LABEL"
 
       - name: Publish the verdict
         if: ${{ !cancelled() && steps.head.outputs.stale != 'true' }}
         env:
-          LABEL_UPDATE: ${{ steps.replace.outcome }}
+          STEPS: ${{ toJSON(steps) }}
           RECORDED_NOW: ${{ steps.record.outcome == 'success' && steps.plan.outputs.record || '' }}
         run: |
           set -uo pipefail
           shopt -s nocasematch
           # A status posted moments ago may not read back yet.
           RESULT="${RECORDED_NOW:-none}"
+          RECORD_OK=true
           if [[ "$RESULT" == "none" ]]; then
             DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                      --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description' 2>/dev/null || true)"
-            [[ "$DESC" == *" vs ${BASE_REF}" ]] && RESULT="${DESC%% vs *}"
+                      --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')" || RECORD_OK=false
+            [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && RESULT="${DESC##*: }"
           fi
           LABELS_OK=true
           LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')" || LABELS_OK=false
@@ -253,8 +256,11 @@ jobs:
           OVERRIDE=false
           [[ "$RESULT" == "error" ]] && grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS" && OVERRIDE=true
           FAILED="$(jq -r --argjson ov "$OVERRIDE" 'to_entries | map(select((.value.result == "failure" or .value.result == "cancelled") and ($ov == false or .key != "abi"))) | map(.key + "=" + .value.result) | join(", ")' <<< "$RESULTS")"
-          if [[ "$LABEL_UPDATE" == "failure" ]]; then
-            STATE=failure; REASON="could not update the verdict labels; re-run all jobs"
+          STEPS_FAILED="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "$STEPS")"
+          if [[ -n "$STEPS_FAILED" ]]; then
+            STATE=failure; REASON="verdict step(s) failed: ${STEPS_FAILED}; re-run failed jobs"
+          elif [[ "$RECORD_OK" != "true" ]]; then
+            STATE=failure; REASON="could not read the ABI result for this commit; re-run failed jobs"
           elif [[ "$LABELS_OK" != "true" ]]; then
             STATE=failure; REASON="could not read the labels on #${PR}"
           elif [[ "$TITLE" =~ ^chore(\([^\)]+\))?!?: ]] && grep -qxiE 'minor|needs-review' <<< "$LABELS"; then
@@ -281,5 +287,5 @@ jobs:
           fi
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f "state=${STATE}" -f "context=pre-merge/verdict" -f "description=${REASON:0:140}" \
-            -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null
+            -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null || exit 1
           [[ "$STATE" == "success" ]] || { echo "::error::${REASON}"; exit 1; }
