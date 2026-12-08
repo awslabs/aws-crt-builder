@@ -25,6 +25,10 @@ inputs:
     description: 'Compute and summarize the bump/version but do not commit, tag, or publish anything.'
     required: false
     default: 'false'
+  rollup-changelog:
+    description: 'Set to `false` to leave CHANGELOG.md and the fragments untouched; the fragments roll up in a later release.'
+    required: false
+    default: 'true'
   freeze-changelog:
     description: 'Set to `true` to move every release outside the minor line being released from CHANGELOG.md into one .changes/<oldest>-<newest>.md (the changelog action''s `archive`).'
     required: false
@@ -113,8 +117,12 @@ runs:
       id: fragments
       if: ${{ steps.compute.outputs.skip == 'false' }}
       shell: bash
+      env:
+        ROLLUP_CHANGELOG: ${{ inputs.rollup-changelog }}
       run: |
-        if compgen -G '.changes/preview/*.json' > /dev/null; then
+        if [[ "$ROLLUP_CHANGELOG" != "true" ]]; then
+          echo "rollup-changelog is not true; skipping the changelog."
+        elif compgen -G '.changes/preview/*.json' > /dev/null; then
           echo "found=true" >> "$GITHUB_OUTPUT"
         else
           echo "No changelog fragments found; skipping the changelog."
