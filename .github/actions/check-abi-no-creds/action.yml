@@ -1,0 +1,69 @@
+name: 'Check ABI Compliance (no credentials)'
+description: 'Dump and compare the ABI of a C shared library between the PR head and a base ref, with the toolchain built inside the action. Needs no AWS or registry credentials.'
+
+inputs:
+  lib-name:
+    description: 'Library name (e.g. aws-c-s3). Determines the .so filename (libaws-c-s3.so).'
+    required: true
+  base-ref:
+    description: 'Base ref to diff against, e.g. the merge-base commit. When empty, the PR base ref is used.'
+    required: false
+    default: ''
+  builder-version:
+    description: 'Builder version/channel used to build the library and its dependencies.'
+    required: false
+    default: 'latest'
+  builder-source:
+    description: 'Builder artifact source prefix (releases for tagged versions, channels for branch builds).'
+    required: false
+    default: 'releases'
+  builder-host:
+    description: 'Builder artifact host URL.'
+    required: false
+    default: 'https://d19elf31gohf1l.cloudfront.net'
+  base-image:
+    description: 'Base image of the toolchain image the action builds.'
+    required: false
+    default: 'ubuntu:22.04'
+
+outputs:
+  label:
+    description: 'ABI verdict: patch | minor | needs-review. Empty if no verdict was produced (the run failed first).'
+    value: ${{ steps.run_check.outputs.label }}
+
+runs:
+  using: 'composite'
+  steps:
+    # The consumer job must check out the PR head with fetch-depth: 0. The job
+    # needs no AWS credentials: the toolchain image is built here from public
+    # packages, and check-abi's scripts do the rest.
+    - name: Run ABI check in container
+      id: run_check
+      shell: bash
+      env:
+        ABI_LIB_NAME: ${{ inputs.lib-name }}
+        ABI_BASE_REF: ${{ inputs.base-ref }}
+        ABI_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        BUILDER_VERSION: ${{ inputs.builder-version }}
+        BUILDER_SOURCE: ${{ inputs.builder-source }}
+        BUILDER_HOST: ${{ inputs.builder-host }}
+        ABI_BASE_IMAGE: ${{ inputs.base-image }}
+      # run.sh records rc in $GITHUB_OUTPUT; the last step fails the job on it.
+      run: |
+        "${GITHUB_ACTION_PATH}/scripts/run.sh" || true
+
+    - name: Upload ABI artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: abi-artifacts-${{ github.event.pull_request.number || github.run_id }}
+        path: ${{ github.workspace }}/abi-artifacts
+        if-no-files-found: ignore
+        retention-days: 7
+
+    - name: Fail if the ABI check failed
+      if: ${{ steps.run_check.outputs.rc != '0' }}
+      shell: bash
+      run: |
+        echo "::error::ABI check exited ${{ steps.run_check.outputs.rc }}."
+        exit 1
