@@ -9,8 +9,8 @@ jobs:
     steps:
       - name: Require a clean ABI verdict
         # Labels are hardcoded, not inputs: they must always match the labels
-        # the validate-label action applies. Making them configurable would let
-        # a caller override them here without also updating validate-label,
+        # the label-pr action applies. Making them configurable would let a
+        # caller override them here without also updating label-pr,
         # silently breaking the block (checking for labels that are never
         # applied).
         env:

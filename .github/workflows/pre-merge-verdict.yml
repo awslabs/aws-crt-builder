@@ -106,10 +106,10 @@ jobs:
       - name: Replace the verdict label
         id: replace
         if: ${{ steps.plan.outputs.apply == 'true' }}
-        uses: awslabs/aws-crt-builder/.github/actions/validate-label@main
+        uses: awslabs/aws-crt-builder/.github/actions/label-pr@main
         with:
-          verdict: ${{ steps.plan.outputs.verdict }}
           pr: ${{ env.PR }}
+          label: ${{ steps.plan.outputs.verdict }}
 
       - name: Record the ABI result for this commit
         id: record

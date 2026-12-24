@@ -1,0 +1,64 @@
+name: 'Label PR'
+description: 'Leave a pull request with exactly one of the release-impact labels patch, minor or needs-review. An empty label clears all three.'
+
+inputs:
+  repo:
+    description: 'Repository as owner/name. The token must be able to edit its pull requests.'
+    required: false
+    default: ${{ github.repository }}
+  pr:
+    description: 'Pull request number.'
+    required: true
+  label:
+    description: 'patch | minor | needs-review, or empty to clear.'
+    required: false
+    default: ''
+  github-token:
+    description: 'Token with pull-requests: write on repo.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  label:
+    description: 'The release-impact label now on the pull request, or empty.'
+    value: ${{ steps.label.outputs.label }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Reconcile the labels
+      id: label
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ inputs.repo }}
+        PR: ${{ inputs.pr }}
+        LABEL: ${{ inputs.label }}
+      run: |
+        set -euo pipefail
+        [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number '${PR}'"; exit 1; }
+        case "$LABEL" in
+          patch)        COLOR=0e8a16 DESC="ABI backward-compatible (patch release)" ;;
+          minor)        COLOR=fbca04 DESC="ABI changed, source-compatible (minor release)" ;;
+          needs-review) COLOR=d93f0b DESC="ABI check: source/API compatibility broken, needs manual review" ;;
+          "")           ;;
+          *) echo "::error::unexpected label '${LABEL}'"; exit 1 ;;
+        esac
+
+        CURRENT="$(gh pr view "$PR" --repo "$REPO" --json labels -q '.labels[].name')"
+        EDIT=() DROP=()
+        if [[ -n "$LABEL" ]]; then
+          gh label create "$LABEL" --repo "$REPO" --color "$COLOR" --description "$DESC" --force >/dev/null || true
+          EDIT+=(--add-label "$LABEL")
+        fi
+        for l in patch minor needs-review; do
+          [[ "$l" == "$LABEL" ]] && continue
+          grep -qxF "$l" <<< "$CURRENT" && DROP+=("$l")
+        done
+        [[ "${#DROP[@]}" -gt 0 ]] && EDIT+=(--remove-label "$(IFS=,; echo "${DROP[*]}")")
+        if [[ "${#EDIT[@]}" -gt 0 ]]; then
+          gh pr edit "$PR" --repo "$REPO" "${EDIT[@]}"
+        else
+          echo "nothing to change"
+        fi
+        echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
