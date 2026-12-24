@@ -8,11 +8,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Require a clean ABI verdict
-        # Labels are hardcoded, not inputs: they must always match check-abi's
-        # own label defaults. Making them configurable would let a caller
-        # override them here without also updating check-abi's own action.yml
-        # input, silently breaking the block (checking for labels check-abi
-        # never applies).
+        # Labels are hardcoded, not inputs: they must always match the labels
+        # the validate-label action applies. Making them configurable would let
+        # a caller override them here without also updating validate-label,
+        # silently breaking the block (checking for labels that are never
+        # applied).
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

@@ -18,7 +18,7 @@ inputs:
     required: false
     default: 'minor'
   builder-version:
-    description: 'Builder version/channel used to build the library and its dependencies. Also the tag of the ABI docker image. "latest" tracks the most recent published builder release.'
+    description: 'Builder version/channel used to build the library and its dependencies. "latest" tracks the most recent published builder release.'
     required: false
     default: 'latest'
   dry-run:
@@ -60,9 +60,10 @@ runs:
   using: 'composite'
   steps:
     # The consumer workflow must checkout with fetch-depth: 0 (all tags/history
-    # needed for git describe / the ABI diff / gh pr list) and configure AWS
-    # credentials with ECR pull access, same as check-abi's own consumer
-    # requirements -- this action calls check-abi as its ABI-diff step below.
+    # needed for git describe / the ABI diff / gh pr list), same as check-abi's
+    # own consumer requirements -- this action calls check-abi as its ABI-diff
+    # step below -- and configure AWS credentials with Secrets Manager read
+    # access for the deploy key.
     - name: Resolve previous release tag
       id: resolve
       shell: bash

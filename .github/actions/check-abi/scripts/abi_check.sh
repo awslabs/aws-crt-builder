@@ -5,18 +5,18 @@
 # The individual stages (build/dump/compare/gate) chain state through
 # $GITHUB_ENV: build.sh writes ABI_HEAD_INSTALL, dump.sh reads it, and so on.
 # That channel only exists within a single process. When the check runs inside
-# a `docker run` (so the ABI toolchain is baked into the image instead of being
-# apt-get-installed on every run), the whole chain must execute as ONE process.
+# a `docker run` (the toolchain image run.sh builds), the whole chain must
+# execute as ONE process.
 # This script is that process: it points GITHUB_ENV at a temp file and re-sources
 # it between stages, so the stage scripts keep working unmodified.
 #
 # Three things escape the container: the step-summary file (mounted from the
 # host via GITHUB_STEP_SUMMARY), this script's exit code, and the chosen
 # label -- the latter via a "ABI_LABEL_RESULT::<label>" marker line that
-# gate.sh prints on stdout, which action.yml greps out of the captured
+# gate.sh prints on stdout, which run.sh greps out of the captured
 # `docker run` output (not a host-mounted file).
 #
-# Inputs (env, set by action.yml and passed through `docker run --env`):
+# Inputs (env, set by run.sh and passed through `docker run --env`):
 #   ABI_LIB_NAME       library name (e.g. aws-c-s3)
 #   BUILDER_VERSION    builder version/channel
 #   BUILDER_SOURCE     releases | channels
@@ -97,7 +97,7 @@ run_stage dump.sh            && \
 run_stage compare.sh
 # (intentionally not gating here — gate.sh is the single source of pass/fail)
 
-# Publish the summary and gate, mirroring action.yml's always() steps.
+# Publish the summary and gate, even when an earlier stage failed.
 python3 "${SCRIPT_DIR}/report.py" || true
 bash "${SCRIPT_DIR}/gate.sh"
 GATE_RC=$?

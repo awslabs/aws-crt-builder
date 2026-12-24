@@ -36,7 +36,7 @@
 #
 # Outputs: appends ABI_LABEL / ABI_LABEL_REMOVE to $GITHUB_ENV, and prints
 # "ABI_LABEL_RESULT::<label>" as the last stdout line on success -- the
-# marker action.yml greps out of the captured `docker run` output.
+# marker run.sh greps out of the captured `docker run` output.
 
 set -uo pipefail
 
