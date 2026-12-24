@@ -2,15 +2,17 @@
 # To add a check, add a job and list it in `verdict.needs`. Caller:
 #
 #   on:
-#     pull_request_target:
+#     pull_request:
 #       types: [opened, reopened, synchronize, edited, labeled, unlabeled]
 #   concurrency: { group: "pre-merge-${{ github.event.pull_request.number }}", cancel-in-progress: true }
 #   jobs:
 #     pre-merge:
-#       permissions: { contents: read, pull-requests: write, id-token: write, statuses: write }
+#       permissions: { contents: read, pull-requests: write, statuses: write }
 #       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
-#       with: { lib-name: aws-c-common, approval-label: ci-ready }
-#       secrets: { CRT_CI_ROLE_ARN: "${{ secrets.CRT_CI_ROLE_ARN }}" }
+#       with: { lib-name: aws-c-common }
+#
+# No job needs AWS credentials. `approval-label` and the `CRT_CI_ROLE_ARN` secret are
+# accepted and ignored so callers written for the credentialed version keep working.
 name: Pre-merge checks
 
 on:
@@ -21,10 +23,7 @@ on:
         required: true
         type: string
       approval-label:
-        description: >-
-          Label a maintainer adds to let a fork pull request run the credentialed
-          checks. A push removes it. Required for fork pull requests: with '' they never
-          run the credentialed checks.
+        description: 'Ignored. Kept so existing callers keep working.'
         required: false
         type: string
         default: ''
@@ -34,6 +33,7 @@ on:
         default: 'ubuntu-24.04'
     secrets:
       CRT_CI_ROLE_ARN:
+        description: 'Ignored. Kept so existing callers keep working.'
         required: false
 
 jobs:
@@ -43,9 +43,7 @@ jobs:
     permissions:
       statuses: read
     outputs:
-      needs_approval: ${{ steps.p.outputs.needs_approval }}
-      code_changed: ${{ steps.p.outputs.code_changed }}
-      run_credentialed: ${{ steps.p.outputs.run_credentialed }}
+      run_abi: ${{ steps.p.outputs.run_abi }}
     steps:
       - name: Plan
         id: p
@@ -53,54 +51,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          ACTION: ${{ github.event.action }}
-          LABEL_NAME: ${{ github.event.label.name }}
-          APPROVAL_LABEL: ${{ inputs.approval-label }}
-          FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-          BASE_CHANGED: ${{ github.event.changes.base != null }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          CODE=false
-          case "$ACTION" in
-            opened|reopened|synchronize) CODE=true ;;
-            edited) [[ "$BASE_CHANGED" == "true" ]] && CODE=true ;;
-          esac
-          NEEDS_APPROVAL="$FORK"
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
                     --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')"
           RESULT=none
           [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && RESULT="${DESC##*: }"
-          NEED=false
-          [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && NEED=true
           RUN=false
-          if [[ "$NEED" == "true" ]]; then
-            if [[ "$NEEDS_APPROVAL" == "true" ]]; then
-              [[ -n "$APPROVAL_LABEL" && "$ACTION" == "labeled" && "${LABEL_NAME,,}" == "${APPROVAL_LABEL,,}" ]] && RUN=true
-            else
-              RUN=true
-            fi
-          fi
+          [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && RUN=true
           echo "ABI result for ${HEAD_SHA} vs ${BASE_REF}: ${RESULT}; run the ABI check: ${RUN}"
-          { echo "needs_approval=$NEEDS_APPROVAL"; echo "code_changed=$CODE"; echo "run_credentialed=$RUN"; } >> "$GITHUB_OUTPUT"
+          echo "run_abi=$RUN" >> "$GITHUB_OUTPUT"
 
   abi:
     needs: plan
-    if: ${{ needs.plan.outputs.run_credentialed == 'true' }}
+    if: ${{ needs.plan.outputs.run_abi == 'true' }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 60
     permissions:
-      id-token: write
       contents: read
     outputs:
       label: ${{ steps.check.outputs.label }}
     steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.CRT_CI_ROLE_ARN }}
-          aws-region: us-east-1
-
       - name: Checkout the PR head
         uses: actions/checkout@v4
         with:
@@ -121,10 +93,9 @@ jobs:
 
       - name: Check ABI
         id: check
-        uses: awslabs/aws-crt-builder/.github/actions/check-abi@main
+        uses: awslabs/aws-crt-builder/.github/actions/check-abi-no-creds@ci/abi-no-creds
         with:
           lib-name: ${{ inputs.lib-name }}
-          builder-version: latest
           base-ref: ${{ steps.refs.outputs.base-sha }}
 
   changelog:
@@ -173,9 +144,6 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       BASE_REF: ${{ github.event.pull_request.base.ref }}
       TITLE: ${{ github.event.pull_request.title }}
-      APPROVAL_LABEL: ${{ inputs.approval-label }}
-      NEEDS_APPROVAL: ${{ needs.plan.outputs.needs_approval }}
-      CODE_CHANGED: ${{ needs.plan.outputs.code_changed }}
     steps:
       - name: Check the pull request head
         id: head
@@ -229,11 +197,6 @@ jobs:
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f state=success -f context=pre-merge/abi-verdict -f "description=ABI against ${BASE_REF}: ${RECORD}" > /dev/null
 
-      - name: Withdraw the approval after a code change
-        id: withdraw
-        if: ${{ !cancelled() && steps.head.outputs.stale != 'true' && env.NEEDS_APPROVAL == 'true' && env.CODE_CHANGED == 'true' && env.APPROVAL_LABEL != '' }}
-        run: gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$APPROVAL_LABEL"
-
       - name: Publish the verdict
         if: ${{ !cancelled() && steps.head.outputs.stale != 'true' }}
         env:
@@ -269,13 +232,7 @@ jobs:
             STATE=failure; REASON="pre-merge check(s) did not pass: ${FAILED}"
             [[ "$RESULT" == "error" ]] && REASON="${REASON} (ABI error: re-run all jobs, or a maintainer adds patch or minor)"
           elif [[ "$RESULT" == "none" ]]; then
-            if [[ "$NEEDS_APPROVAL" == "true" && -z "$APPROVAL_LABEL" ]]; then
-              STATE=failure; REASON="this pull request is from a fork and the caller sets no approval-label"
-            elif [[ "$NEEDS_APPROVAL" == "true" ]]; then
-              STATE=failure; REASON="waiting for a maintainer to add the ${APPROVAL_LABEL} label"
-            else
-              STATE=failure; REASON="the ABI check has not run for this commit: re-run all jobs"
-            fi
+            STATE=failure; REASON="the ABI check has not run for this commit: re-run all jobs"
           elif grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS"; then
             STATE=success; REASON="all pre-merge checks passed"
           elif grep -qxiF needs-review <<< "$LABELS"; then
