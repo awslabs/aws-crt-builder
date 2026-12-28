@@ -3,16 +3,14 @@
 # On `pull_request` it runs the checks, and `results` saves every job's result. A fork
 # PR's run has a read-only token, so the verdict comes from a second run on
 # `workflow_run`, which runs from the default branch with a write token. When a Checks
-# run starts, `pending` marks the verdict pending. When it completes, `decide` reads the
-# saved results, `label` adds the ABI label through label-pr.yml, and `publish` posts
-# `pre-merge/verdict`, linked to the Checks run attempt. Its description starts with
-# the ABI result for the commit, the merge-base it was compared with and the PR it was
-# recorded for ("ABI vs <merge-base> #<pr>: <result>; <reason>"); `plan` reads it and
-# skips the ABI build when that commit, merge-base and PR already have a patch, minor
-# or needs-review result (an error is rebuilt on a re-run). A pending description keeps
-# the recorded result; could-not-compute and could-not-label ones have none, so the
-# next run rebuilds. A workflow cannot listen to itself, so each repository has two
-# callers:
+# run completes, `decide` reads the saved results, `label` adds the ABI label through
+# label-pr.yml, and `publish` posts `pre-merge/verdict`, linked to the Checks run
+# attempt. Its description starts with the ABI result for the commit, the merge-base it
+# was compared with and the PR it was recorded for ("ABI vs <merge-base> #<pr>:
+# <result>; <reason>"); `plan` reads it and skips the ABI build when that commit, merge-base
+# and PR already have a patch, minor or needs-review result (an error is rebuilt on
+# a re-run). Could-not-compute and could-not-label ones have none, so the next run
+# rebuilds. A workflow cannot listen to itself, so each repository has two callers:
 #
 #   # .github/workflows/pre-merge-checks.yml
 #   name: Checks
@@ -29,8 +27,8 @@
 #   # .github/workflows/pre-merge-checks-complete.yml
 #   name: Checks complete
 #   on:
-#     workflow_run: { workflows: [Checks], types: [requested, completed] }
-#   concurrency: { group: "pre-merge-${{ github.event.action }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}" }
+#     workflow_run: { workflows: [Checks], types: [completed] }
+#   concurrency: { group: "pre-merge-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}" }
 #   jobs:
 #     pre-merge:
 #       permissions: { actions: read, contents: read, pull-requests: write, statuses: write }
@@ -119,7 +117,7 @@ jobs:
           persist-credentials: false
 
       # Steps time out before their job: a step timeout fails the run, so the verdict
-      # still runs; a job timeout cancels the run and leaves the verdict pending.
+      # still runs; a job timeout cancels the run and leaves the verdict unchanged.
       - name: Check ABI
         id: check
         timeout-minutes: 50
@@ -189,45 +187,6 @@ jobs:
           overwrite: true
 
   # The verdict, on workflow_run.
-  pending:
-    # A re-run of a requested run would set pending after the verdict, so it skips.
-    if: ${{ github.event_name == 'workflow_run' && github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request' && github.run_attempt == 1 }}
-    runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 5
-    permissions:
-      pull-requests: read
-      statuses: write
-    steps:
-      - timeout-minutes: 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          CHECKS_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
-          PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
-          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-        run: |
-          set -euo pipefail
-          # Only for an open PR of this run: the run's own PRs when GitHub lists them
-          # (same-repository PRs), else an open PR from this head branch at this commit.
-          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,headRefOid,headRefName,headRepositoryOwner,headRepository \
-                    | jq --argjson prs "$PRS" --arg sha "$HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$HEAD_REPO" \
-                        '[.[] | select(.headRefOid == $sha) | select(if ($prs | length) > 0 then (.number | IN($prs[].number))
-                          else (.headRefName == $branch and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repo) end)] | length')"
-          [[ "$OPEN" != "0" ]] || exit 0
-          V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                 --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')"
-          IFS=$'\t' read -r V_URL V_DESC <<< "$(head -n1 <<< "$V")" || true
-          key() { [[ "$1" =~ /runs/([0-9]+)(/attempts/([0-9]+))? ]] && echo $(( BASH_REMATCH[1] * 1000 + ${BASH_REMATCH[3]:-1} )) || echo 0; }
-          # A status from this run attempt or a newer one is already final, or will be.
-          [[ "$(key "$V_URL")" -lt "$(key "$CHECKS_URL")" ]] || exit 0
-          # Keep the recorded ABI result, so plan can still skip the build.
-          KEEP=""
-          [[ "$V_DESC" == "ABI vs "*";"* ]] && KEEP="${V_DESC%%;*}; "
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f state=pending -f context=pre-merge/verdict -f "description=${KEEP}checks are running" \
-            -f "target_url=${CHECKS_URL}" >/dev/null
-
   decide:
     if: ${{ github.event_name == 'workflow_run' && github.event.action == 'completed' && github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion) }}
     runs-on: ${{ inputs.runs-on }}
@@ -423,8 +382,7 @@ jobs:
         run: |
           set -uo pipefail
           [[ "$WRITE" == "false" ]] && exit 0
-          # A newer Checks run attempt for this commit has set the status (pending or
-          # final) and will finish it; this run's verdict is out of date.
+          # A newer Checks run attempt for this commit has set the status; this run's verdict is out of date.
           V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
                  --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')" || exit 1
           IFS=$'\t' read -r V_URL _ <<< "$(head -n1 <<< "$V")" || true
