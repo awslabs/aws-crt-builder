@@ -32,14 +32,12 @@ on:
 jobs:
   label:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
     permissions:
       pull-requests: write
     outputs:
       label: ${{ steps.add.outputs.label }}
     steps:
       - id: add
-        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ inputs.repo || github.repository }}

@@ -61,7 +61,6 @@ jobs:
   abi:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 60
     permissions:
       contents: read
       statuses: read
@@ -74,7 +73,6 @@ jobs:
       # label or title edit does not rebuild, and a maintainer's relabel survives.
       - name: Look up the recorded ABI result
         id: recorded
-        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -92,15 +90,14 @@ jobs:
 
       - name: Checkout the PR head
         if: ${{ steps.recorded.outputs.label == '' }}
-        timeout-minutes: 5
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      # Steps time out before their job: a step timeout fails the run, so the verdict
-      # still runs; a job timeout cancels the run and leaves the verdict unchanged.
+      # A step timeout fails the run, so the verdict still runs; a job timeout would
+      # cancel it and leave the verdict unchanged.
       - name: Check ABI
         if: ${{ steps.recorded.outputs.label == '' }}
         id: check
@@ -113,13 +110,11 @@ jobs:
   changelog:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
     steps:
       - name: Read the fragment and changed paths at the PR head
-        timeout-minutes: 4
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -137,7 +132,6 @@ jobs:
             > "${RUNNER_TEMP}/changed-paths.tsv"
 
       - name: Check the PR title and the fragment
-        timeout-minutes: 4
         uses: awslabs/aws-crt-builder/.github/actions/changelog@main
         with:
           mode: check
@@ -148,11 +142,9 @@ jobs:
     needs: [abi, changelog]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Save the results
-        timeout-minutes: 2
         env:
           RESULTS: ${{ toJSON(needs) }}
           PR: ${{ github.event.pull_request.number }}
@@ -161,7 +153,6 @@ jobs:
           jq -n --argjson pr "$PR" --argjson needs "$RESULTS" '{pr: $pr, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
 
       - uses: actions/upload-artifact@v4
-        timeout-minutes: 2
         with:
           name: pre-merge-results
           path: ${{ runner.temp }}/results/results.json
@@ -171,7 +162,6 @@ jobs:
   load-results:
     if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion) }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 5
     permissions:
       actions: read
       pull-requests: read
@@ -182,7 +172,6 @@ jobs:
       results: ${{ steps.r.outputs.results }}
     steps:
       - uses: actions/download-artifact@v4
-        timeout-minutes: 3
         with:
           name: pre-merge-results
           run-id: ${{ github.event.workflow_run.id }}
@@ -191,7 +180,6 @@ jobs:
 
       # A run for a closed PR, or for a commit the PR has moved past, writes nothing.
       - id: r
-        timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -222,13 +210,11 @@ jobs:
     needs: [load-results, label]
     if: ${{ !cancelled() && needs.load-results.result == 'success' && needs.load-results.outputs.write == 'true' }}
     runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: 5
     permissions:
       pull-requests: write
       statuses: write
     steps:
-      - timeout-minutes: 4
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           CHECKS_URL: ${{ github.event.workflow_run.html_url }}
