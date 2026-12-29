@@ -102,7 +102,7 @@ jobs:
         if: ${{ steps.recorded.outputs.label == '' }}
         id: check
         timeout-minutes: 50
-        uses: awslabs/aws-crt-builder/.github/actions/check-abi@main
+        uses: awslabs/aws-crt-builder/.github/actions/check-abi@ci/pre-merge-no-creds
         with:
           lib-name: ${{ inputs.lib-name }}
           base-ref: ${{ steps.recorded.outputs.merge-base }}
@@ -199,7 +199,7 @@ jobs:
     if: ${{ needs.load-results.outputs.write == 'true' && needs.load-results.outputs.label != '' }}
     permissions:
       pull-requests: write
-    uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@main
+    uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@ci/pre-merge-no-creds
     with:
       pr: ${{ fromJSON(needs.load-results.outputs.pr) }}
       label: ${{ needs.load-results.outputs.label }}
