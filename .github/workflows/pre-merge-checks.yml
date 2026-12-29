@@ -2,11 +2,11 @@
 #
 # `abi` reads the `pre-merge/abi` status on the PR head, which records an earlier result
 # as "<label> vs <merge-base12>". If it matches the current merge-base, `abi` reuses it and
-# skips the build, so a label or title edit does not rebuild and a maintainer's relabel
-# survives. Otherwise it runs the check, saves the result as artifact
-# `abi-<head>-<merge-base>`, and, on a same-repository PR, records it. `label` adds a new
-# result through label-pr.yml. A fork PR's token is read-only, so it records nothing and
-# gets no label: a maintainer adds the label, and that label event re-runs `verdict`.
+# skips the build, so a label or title edit does not rebuild. Otherwise it runs the check,
+# saves the result as artifact `abi-<head>-<merge-base>`, and, on a same-repository PR,
+# records it. `label` adds a new result through label-pr.yml. A fork PR's token is
+# read-only, so it records nothing and is not labeled: a maintainer adds the label, e.g.
+# with aws-c-common's scripts/remote_sync.py --pr.
 #
 #   # .github/workflows/pre-merge-checks.yml
 #   name: Checks
@@ -154,8 +154,8 @@ jobs:
       pr: ${{ github.event.pull_request.number }}
       label: ${{ needs.abi.outputs.label }}
 
-  # Fails if abi or changelog failed, or the PR is labeled needs-review. A label-pr
-  # failure is not counted: the labels on the PR decide.
+  # Fails if abi or changelog failed, or the ABI result is needs-review. The PR's labels
+  # do not count; a label-pr failure does not either.
   verdict:
     needs: [abi, changelog, label]
     if: ${{ !cancelled() && github.event.pull_request.state == 'open' }}
@@ -181,19 +181,12 @@ jobs:
                         | grep -xiE 'patch|minor|needs-review' | grep -vxiF -- "${LABEL:-none}" | paste -sd, || true)"
             [[ -z "$REMOVE" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE"
           fi
-          LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')"
-          has() { grep -qxiE "$1" <<< "$LABELS"; }
           if [[ -n "$FAILED" ]]; then
-            MSG="failed: ${FAILED}"
-          elif has needs-review; then
-            MSG="labeled needs-review: a maintainer replaces it with patch or minor"
-          elif has 'patch|minor'; then
-            echo "ABI: ${LABEL}; all pre-merge checks passed"
-            exit 0
-          elif [[ "$SAME_REPO" == true ]]; then
-            MSG="no patch or minor label (ABI: ${LABEL})"
-          else
-            MSG="fork PR: a maintainer adds the ${LABEL} label (ABI: ${LABEL})"
+            echo "::error::failed: ${FAILED}"
+            exit 1
           fi
-          echo "::error::${MSG}"
-          exit 1
+          if [[ "$LABEL" == needs-review ]]; then
+            echo "::error::ABI: needs-review: the change breaks the public API"
+            exit 1
+          fi
+          echo "ABI: ${LABEL}; all pre-merge checks passed"

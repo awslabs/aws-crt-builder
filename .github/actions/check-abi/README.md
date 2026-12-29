@@ -142,8 +142,8 @@ each report's own structured fields (see `gate.sh`):
 
 `needs-review` is informational by itself -- the check itself still passes. The
 [pre-merge checks](../../workflows/pre-merge-checks.yml) have a `verdict` job that
-fails while the PR is labeled `needs-review`, until a maintainer replaces the label with
-`patch` or `minor`. Make that job a required check to block the merge.
+fails when the ABI result is `needs-review`, whatever the PR's labels. Make that job a
+required check to block the merge.
 
 ## Layout
 
