@@ -21,9 +21,9 @@
 #   ABI_BASE_IMAGE     base image for the toolchain image (default ubuntu:22.04)
 #   ABI_KEEP_CLONE     set to keep a clone this script made
 #
-# Prints "ABI_LABEL_RESULT::<label>" and, under GitHub Actions, writes rc= (and
-# label= when rc is 0) to $GITHUB_OUTPUT once the check ran; a clone or image
-# build failure exits 2 before that. Exit code is the check's exit code.
+# Prints "ABI_LABEL_RESULT::<label>" and, under GitHub Actions, writes label= to
+# $GITHUB_OUTPUT when the check exits 0; a clone or image build failure exits 2
+# before that. Exit code is the check's exit code.
 
 set -uo pipefail
 
@@ -82,7 +82,6 @@ LABEL="$(grep -o 'ABI_LABEL_RESULT::[a-zA-Z0-9_-]*' "$OUT" | tail -n1 | cut -d: 
 rm -f "$OUT"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   [[ "$RC" == "0" && -n "$LABEL" ]] && echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
-  echo "rc=${RC}" >> "$GITHUB_OUTPUT"
 fi
 if [[ -n "$CLONE_DIR" && -z "${ABI_KEEP_CLONE:-}" ]]; then
   rm -rf "$CLONE_DIR"
