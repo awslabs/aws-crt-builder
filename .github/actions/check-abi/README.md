@@ -141,10 +141,9 @@ each report's own structured fields (see `gate.sh`):
 ### Blocking merges on `needs-review`
 
 `needs-review` is informational by itself -- the check itself still passes. The
-[pre-merge checks](../../workflows/pre-merge-checks.yml) post a `pre-merge/verdict`
-status that fails while the PR is labeled `needs-review`, until a maintainer replaces
-the label with `patch` or `minor`. Make that status a required check to block the
-merge.
+[pre-merge checks](../../workflows/pre-merge-checks.yml) have a `verdict` job that
+fails while the PR is labeled `needs-review`, until a maintainer replaces the label with
+`patch` or `minor`. Make that job a required check to block the merge.
 
 ## Layout
 

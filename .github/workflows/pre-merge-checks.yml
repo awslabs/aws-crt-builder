@@ -1,12 +1,12 @@
-# Reusable pre-merge checks and their verdict, the required `pre-merge/verdict` status.
+# Reusable pre-merge checks. The `verdict` job's result is the pre-merge verdict.
 #
-# On `pull_request` it runs `abi` and `changelog`. `abi` reuses the result an earlier run
-# saved as an artifact for this commit and merge-base, else runs the check and saves it.
-# A fork PR's run has a read-only token, so the verdict comes from a second run on
-# `workflow_run`, which runs from the default branch with a write token. There `abi`
-# reads the result the finished Checks run saved, `label` adds it through label-pr.yml,
-# and `verdict` posts `pre-merge/verdict`, linked to the Checks run. A workflow cannot
-# listen to itself, so each repository has two callers:
+# `abi` reads the `pre-merge/abi` status on the PR head, which records an earlier result
+# as "<label> vs <merge-base12>". If it matches the current merge-base, `abi` reuses it and
+# skips the build, so a label or title edit does not rebuild and a maintainer's relabel
+# survives. Otherwise it runs the check, saves the result as artifact
+# `abi-<head>-<merge-base>`, and, on a same-repository PR, records it. `label` adds a new
+# result through label-pr.yml. A fork PR's token is read-only, so it records nothing and
+# gets no label: a maintainer adds the label, and that label event re-runs `verdict`.
 #
 #   # .github/workflows/pre-merge-checks.yml
 #   name: Checks
@@ -16,24 +16,13 @@
 #   concurrency: { group: "pre-merge-${{ github.event.pull_request.number }}", cancel-in-progress: true }
 #   jobs:
 #     pre-merge:
-#       permissions: { actions: read, contents: read, pull-requests: write, statuses: write }
+#       permissions: { contents: read, pull-requests: write, id-token: write, statuses: write }
 #       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
 #       with: { lib-name: aws-c-common }
+#       secrets: { CRT_CI_ROLE_ARN: "${{ secrets.CRT_CI_ROLE_ARN }}" }
 #
-#   # .github/workflows/pre-merge-checks-complete.yml
-#   name: Checks complete
-#   on:
-#     workflow_run: { workflows: [Checks], types: [completed] }
-#   concurrency: { group: "pre-merge-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}" }
-#   jobs:
-#     pre-merge:
-#       permissions: { actions: read, contents: read, pull-requests: write, statuses: write }
-#       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
-#       with: { lib-name: aws-c-common }
-#
-# To add a check, add a job with `if: github.event_name == 'pull_request' &&
-# github.event.pull_request.state == 'open'` (without it the job also runs on
-# workflow_run, with a write token), and add its name to the jobs `verdict` reads.
+# To add a check, add a job with `if: github.event.pull_request.state == 'open'` and list
+# it in `verdict.needs` and the jobs `verdict` checks.
 #
 # No job needs AWS credentials. The `CRT_CI_ROLE_ARN` secret is accepted and ignored so
 # the existing callers, which pass it, keep working until they drop it.
@@ -57,87 +46,72 @@ on:
 
 jobs:
   abi:
-    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.state == 'open') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion)) }}
+    if: ${{ github.event.pull_request.state == 'open' }}
     runs-on: ${{ inputs.runs-on }}
     permissions:
-      actions: read
       contents: read
-      pull-requests: read
+      statuses: write
     outputs:
-      label: ${{ steps.check.outputs.label || steps.saved.outputs.label }}
-      pr: ${{ steps.saved.outputs.pr }}
-      write: ${{ steps.saved.outputs.write }}
+      label: ${{ steps.check.outputs.label || steps.recorded.outputs.label }}
+      fresh: ${{ steps.check.outputs.label != '' }}
     steps:
-      # On pull_request, a result saved by any run for this commit and merge-base, so a
-      # label or title edit does not rebuild and a maintainer's relabel survives. On
-      # workflow_run, only a result the finished Checks run saved, so only a new result
-      # is labeled.
-      - name: Find the saved ABI result
-        id: saved
+      - name: Look up the recorded ABI result
+        id: recorded
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          HEAD: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
-          R="repos/${GITHUB_REPOSITORY}"
-          WRITE=false
-          if [[ "$EVENT" == pull_request ]]; then
-            MERGE_BASE="$(gh api "${R}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha')"
-            ARTIFACT="$(gh api "${R}/actions/artifacts?name=abi-${HEAD_SHA}-${MERGE_BASE}" \
-                          --jq '[.artifacts[] | select(.expired | not)][0].id // empty')"
-          else
-            # A run for a closed PR, or for a commit the PR has moved past, writes nothing.
-            PR="$(gh api -X GET "${R}/pulls" -f state=open -f "head=${HEAD}" \
-                    --jq "[.[] | select(.head.sha == \"${HEAD_SHA}\")][0].number // empty")"
-            if [[ -n "$PR" ]]; then WRITE=true; else echo "::notice::no open PR is at ${HEAD_SHA}; this run writes nothing"; fi
-            ARTIFACT="$(gh api "${R}/actions/runs/${RUN_ID}/artifacts" \
-                          --jq "[.artifacts[] | select(.name | startswith(\"abi-${HEAD_SHA}-\"))][0].id // empty")"
-          fi
+          MERGE_BASE="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha')"
+          DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
+                    --jq '.statuses[] | select(.context == "pre-merge/abi") | .description')"
           LABEL=""
-          if [[ -n "$ARTIFACT" ]]; then
-            gh api "${R}/actions/artifacts/${ARTIFACT}/zip" > "${RUNNER_TEMP}/abi.zip"
-            LABEL="$(unzip -p "${RUNNER_TEMP}/abi.zip" label)"
-            [[ "$LABEL" =~ ^(patch|minor|needs-review)$ ]] || LABEL=""
-          fi
-          echo "Saved ABI result for ${HEAD_SHA}: ${LABEL:-none}"
-          { echo "label=${LABEL}"; echo "merge-base=${MERGE_BASE:-}"; echo "pr=${PR}"; echo "write=${WRITE}"; } >> "$GITHUB_OUTPUT"
+          [[ "$DESC" =~ ^(patch|minor|needs-review)\ vs\ ${MERGE_BASE:0:12}$ ]] && LABEL="${BASH_REMATCH[1]}"
+          echo "Recorded ABI result for ${HEAD_SHA} vs ${MERGE_BASE:0:12}: ${LABEL:-none}"
+          { echo "label=${LABEL}"; echo "merge-base=${MERGE_BASE}"; } >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR head
-        if: ${{ github.event_name == 'pull_request' && steps.saved.outputs.label == '' }}
+        if: ${{ steps.recorded.outputs.label == '' }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      # A step timeout fails the run, so the verdict still runs; a job timeout would
-      # cancel it and leave the verdict unchanged.
+      # A step timeout fails the job, so the verdict still runs; a job timeout would
+      # cancel the run.
       - name: Check ABI
-        if: ${{ github.event_name == 'pull_request' && steps.saved.outputs.label == '' }}
+        if: ${{ steps.recorded.outputs.label == '' }}
         id: check
         timeout-minutes: 50
         uses: awslabs/aws-crt-builder/.github/actions/check-abi@ci/pre-merge-no-creds
         with:
           lib-name: ${{ inputs.lib-name }}
-          base-ref: ${{ steps.saved.outputs.merge-base }}
+          base-ref: ${{ steps.recorded.outputs.merge-base }}
 
-      - name: Write the ABI result
+      - name: Save the ABI result
         if: ${{ steps.check.outputs.label != '' }}
         env:
           LABEL: ${{ steps.check.outputs.label }}
         run: mkdir -p "${RUNNER_TEMP}/abi" && echo "$LABEL" > "${RUNNER_TEMP}/abi/label"
 
-      - name: Save the ABI result
+      - uses: actions/upload-artifact@v4
         if: ${{ steps.check.outputs.label != '' }}
-        uses: actions/upload-artifact@v4
         with:
-          name: abi-${{ github.event.pull_request.head.sha }}-${{ steps.saved.outputs.merge-base }}
+          name: abi-${{ github.event.pull_request.head.sha }}-${{ steps.recorded.outputs.merge-base }}
           path: ${{ runner.temp }}/abi/label
+
+      - name: Record the ABI result
+        if: ${{ steps.check.outputs.label != '' && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LABEL: ${{ steps.check.outputs.label }}
+          MERGE_BASE: ${{ steps.recorded.outputs.merge-base }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+            -f state=success -f context=pre-merge/abi -f "description=${LABEL} vs ${MERGE_BASE:0:12}" >/dev/null
 
   changelog:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' }}
@@ -170,61 +144,56 @@ jobs:
           changes-dir: ${{ runner.temp }}/changes
           changed-paths-file: ${{ runner.temp }}/changed-paths.tsv
 
-  # The verdict, on workflow_run: add the new ABI label, then post the status.
   label:
     needs: abi
-    if: ${{ needs.abi.outputs.write == 'true' && needs.abi.outputs.label != '' }}
+    if: ${{ needs.abi.outputs.fresh == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       pull-requests: write
     uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@ci/pre-merge-no-creds
     with:
-      pr: ${{ fromJSON(needs.abi.outputs.pr) }}
+      pr: ${{ github.event.pull_request.number }}
       label: ${{ needs.abi.outputs.label }}
 
-  # Fails if the Checks run's abi or changelog failed, or the PR is labeled needs-review.
-  # A label-pr failure is not counted: the labels on the PR decide.
+  # Fails if abi or changelog failed, or the PR is labeled needs-review. A label-pr
+  # failure is not counted: the labels on the PR decide.
   verdict:
-    needs: [abi, label]
-    if: ${{ !cancelled() && needs.abi.result == 'success' && needs.abi.outputs.write == 'true' }}
+    needs: [abi, changelog, label]
+    if: ${{ !cancelled() && github.event.pull_request.state == 'open' }}
     runs-on: ${{ inputs.runs-on }}
     permissions:
-      actions: read
       pull-requests: write
-      statuses: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
-          CHECKS_URL: ${{ github.event.workflow_run.html_url }}
-          PR: ${{ needs.abi.outputs.pr }}
+          PR: ${{ github.event.pull_request.number }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          ABI: ${{ needs.abi.result }}
+          CHANGELOG: ${{ needs.changelog.result }}
           LABEL: ${{ needs.abi.outputs.label }}
+          FRESH: ${{ needs.abi.outputs.fresh }}
         run: |
           set -euo pipefail
-          # Jobs of a called workflow are named "<caller job> / <job>".
-          FAILED="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs" \
-                      --jq '.jobs[] | select(.name | test("(^|/ )(abi|changelog)$"))
-                            | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
-                            | .name | sub(".*/ "; "")' | paste -sd, | sed 's/,/, /g')"
-          # A new ABI result replaces the other release labels; a failed ABI check removes them all.
-          if [[ -n "$LABEL" || "$FAILED" == *abi* ]]; then
+          FAILED="$( { [[ "$ABI" == success ]] || echo abi; [[ "$CHANGELOG" == success ]] || echo changelog; } | paste -sd, | sed 's/,/, /g')"
+          # On a same-repository PR, a new ABI result replaces the other release labels
+          # and a failed ABI check removes them all.
+          if [[ "$SAME_REPO" == true && ( "$FRESH" == true || "$ABI" != success ) ]]; then
             REMOVE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name' \
                         | grep -xiE 'patch|minor|needs-review' | grep -vxiF -- "${LABEL:-none}" | paste -sd, || true)"
             [[ -z "$REMOVE" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE"
           fi
           LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')"
           has() { grep -qxiE "$1" <<< "$LABELS"; }
-          STATE=failure
           if [[ -n "$FAILED" ]]; then
-            DESC="failed: ${FAILED}"
+            MSG="failed: ${FAILED}"
           elif has needs-review; then
-            DESC="labeled needs-review: a maintainer replaces it with patch or minor"
+            MSG="labeled needs-review: a maintainer replaces it with patch or minor"
           elif has 'patch|minor'; then
-            STATE=success DESC="all pre-merge checks passed"
+            echo "ABI: ${LABEL}; all pre-merge checks passed"
+            exit 0
+          elif [[ "$SAME_REPO" == true ]]; then
+            MSG="no patch or minor label (ABI: ${LABEL})"
           else
-            DESC="no patch or minor label"
+            MSG="fork PR: a maintainer adds the ${LABEL} label (ABI: ${LABEL})"
           fi
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f "state=${STATE}" -f context=pre-merge/verdict -f "description=${DESC:0:140}" \
-            -f "target_url=${CHECKS_URL}" >/dev/null
-          [[ "$STATE" == "success" ]] || { echo "::error::${DESC}"; exit 1; }
+          echo "::error::${MSG}"
+          exit 1
