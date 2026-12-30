@@ -168,8 +168,10 @@ jobs:
       pr: ${{ github.event.pull_request.number }}
       label: ${{ needs.abi.outputs.label }}
 
-  # Fails if abi or changelog failed, or the ABI result is needs-review. The PR's labels
-  # do not count; a label-pr failure does not either.
+  # Fails if abi or changelog failed. Passes when the ABI result is patch or minor. A
+  # needs-review result passes only once a person labels the PR patch or minor (and it has
+  # no needs-review): the workflow never leaves those labels beside that result.
+  # A label-pr failure is not counted.
   verdict:
     needs: [abi, changelog, label]
     if: ${{ !cancelled() && github.event.pull_request.state == 'open' }}
@@ -181,6 +183,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          CODE_EVENT: ${{ contains(fromJSON('["opened", "reopened", "synchronize"]'), github.event.action) || github.event.changes.base != null }}
           ABI: ${{ needs.abi.result }}
           CHANGELOG: ${{ needs.changelog.result }}
           LABEL: ${{ needs.abi.outputs.label }}
@@ -188,20 +191,28 @@ jobs:
           CURRENT: ${{ needs.abi.outputs.current }}
         run: |
           set -euo pipefail
-          FAILED="$( { [[ "$ABI" == success ]] || echo abi; [[ "$CHANGELOG" == success ]] || echo changelog; } | paste -sd, | sed 's/,/, /g')"
-          # On a same-repository PR, a new ABI result replaces the other release labels
-          # and a failed ABI check removes them all.
-          if [[ "$SAME_REPO" == true && "$CURRENT" == true && ( "$FRESH" == true || "$ABI" != success ) ]]; then
+          # On a same-repository PR, after a code change, a new ABI result replaces the other
+          # release labels and a failed ABI check removes them all. A label edit never
+          # removes labels, so a person's patch or minor stays.
+          if [[ "$SAME_REPO" == true && "$CURRENT" == true && "$CODE_EVENT" == true && ( "$FRESH" == true || "$ABI" != success ) ]]; then
             REMOVE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name' \
                         | grep -xiE 'patch|minor|needs-review' | grep -vxiF -- "${LABEL:-none}" | paste -sd, || true)"
             [[ -z "$REMOVE" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE"
           fi
+          FAILED="$( { [[ "$ABI" == success ]] || echo abi; [[ "$CHANGELOG" == success ]] || echo changelog; } | paste -sd, | sed 's/,/, /g')"
           if [[ -n "$FAILED" ]]; then
             echo "::error::failed: ${FAILED}"
             exit 1
           fi
-          if [[ "$LABEL" == needs-review ]]; then
-            echo "::error::ABI: needs-review: the change breaks the public API"
-            exit 1
+          if [[ "$LABEL" =~ ^(patch|minor)$ ]]; then
+            echo "ABI: ${LABEL}; all pre-merge checks passed"
+            exit 0
           fi
-          echo "ABI: ${LABEL}; all pre-merge checks passed"
+          LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')"
+          RESULT="ABI: needs-review"
+          if grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS"; then
+            echo "${RESULT}; accepted by the PR's $(grep -xiE 'patch|minor' <<< "$LABELS" | paste -sd,) label"
+            exit 0
+          fi
+          echo "::error::${RESULT}: a maintainer replaces it with patch or minor to accept"
+          exit 1
