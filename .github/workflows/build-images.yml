@@ -28,6 +28,8 @@ env:
   AWS_S3_BUCKET: ${{ secrets.AWS_S3_BUCKET }}
   CRT_CI_ROLE: ${{ secrets.CRT_CI_ROLE_ARN }}
   AWS_DEFAULT_REGION: us-east-1
+  # Public registry for images CI pulls without AWS credentials (the `public` variants).
+  ECR_PUBLIC_REGISTRY: public.ecr.aws/u4v9z9t1
 
 permissions:
   id-token: write # This is required for requesting the JWT
@@ -75,6 +77,7 @@ jobs:
         - name: ubuntu-22-x64
           latest-alias: ubuntu-latest-x64
         - name: ubuntu-22-abi-x64
+          public: true
         - name: ubuntu-22-msan-x64
         # ubuntu aarch64
         - name: ubuntu-20-aarch64
@@ -168,6 +171,23 @@ jobs:
         if [ "${{ inputs.publish-latest }}" == "true" ]; then
           docker tag $IMAGE:$IMAGE_TAG $IMAGE:latest
           docker push $IMAGE:latest
+        fi
+
+    - name: Push aws-crt-${{ matrix.variant.name }} image to ECR Public
+      if: matrix.variant.public
+      run: |
+        export IMAGE_TAG=${{ steps.tag.outputs.release_tag }}
+        export IMAGE=${{ secrets.AWS_ECR_REPO }}/aws-crt-${{ matrix.variant.name }}
+        export PUBLIC=${ECR_PUBLIC_REGISTRY}/aws-crt-${{ matrix.variant.name }}
+        aws ecr-public get-login-password --region us-east-1 | docker login public.ecr.aws -u AWS --password-stdin
+        if ! aws ecr-public describe-repositories --region us-east-1 --repository-names aws-crt-${{ matrix.variant.name }} > /dev/null 2>&1; then
+          aws ecr-public create-repository --region us-east-1 --repository-name aws-crt-${{ matrix.variant.name }}
+        fi
+        docker tag "$IMAGE:$IMAGE_TAG" "$PUBLIC:$IMAGE_TAG"
+        docker push "$PUBLIC:$IMAGE_TAG"
+        if [ "${{ inputs.publish-latest }}" == "true" ]; then
+          docker tag "$IMAGE:$IMAGE_TAG" "$PUBLIC:latest"
+          docker push "$PUBLIC:latest"
         fi
 
     - name: Export aws-crt-${{ matrix.variant.name }} image to S3

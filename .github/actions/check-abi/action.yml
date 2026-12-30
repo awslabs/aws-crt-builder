@@ -18,9 +18,9 @@ inputs:
     required: false
     default: 'https://d19elf31gohf1l.cloudfront.net'
   image-registry:
-    description: 'ECR registry hosting the aws-crt-ubuntu-22-abi-x64 image.'
+    description: 'Registry hosting the aws-crt-ubuntu-22-abi-x64 image. The default, ECR Public, needs no AWS credentials; a private ECR registry needs ECR pull access.'
     required: false
-    default: '123124136734.dkr.ecr.us-east-1.amazonaws.com'
+    default: 'public.ecr.aws/u4v9z9t1'
   image-name:
     description: 'ABI docker image name (baked with the abi-compliance-checker toolchain).'
     required: false
@@ -56,9 +56,9 @@ runs:
   steps:
     # The ABI toolchain (abi-compliance-checker, abi-dumper, ctags, cmake) is
     # baked into the aws-crt-ubuntu-22-abi-x64 image, so there is no per-run
-    # apt-get install here. The consumer job must have configured AWS creds with
-    # ECR pull access (aws-actions/configure-aws-credentials) and checked out
-    # with fetch-depth: 0 before invoking this action.
+    # apt-get install here. The consumer job must have checked out with
+    # fetch-depth: 0 before invoking this action, and, for a private ECR
+    # image-registry only, configured AWS creds with ECR pull access.
     - name: Pull ABI image
       shell: bash
       env:
@@ -66,7 +66,9 @@ runs:
         IMAGE_NAME: ${{ inputs.image-name }}
         BUILDER_VERSION: ${{ inputs.builder-version }}
       run: |
-        aws ecr get-login-password | docker login "$IMAGE_REGISTRY" -u AWS --password-stdin
+        if [[ "$IMAGE_REGISTRY" == *.dkr.ecr.* ]]; then
+          aws ecr get-login-password | docker login "$IMAGE_REGISTRY" -u AWS --password-stdin
+        fi
         DOCKER_IMAGE="${IMAGE_REGISTRY}/${IMAGE_NAME}:${BUILDER_VERSION}"
         docker pull "$DOCKER_IMAGE"
         printf 'ABI_DOCKER_IMAGE=%s\n' "$DOCKER_IMAGE" >> "$GITHUB_ENV"
