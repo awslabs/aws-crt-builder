@@ -1,12 +1,11 @@
 # Reusable pre-merge checks. The `verdict` job's result is the pre-merge verdict.
 #
-# `abi` reads the `pre-merge/abi` status on the PR head, which records an earlier result
-# as "<label> vs <merge-base12>". If it matches the current merge-base, `abi` reuses it and
-# skips the build, so a label or title edit does not rebuild. Otherwise it runs the check,
-# saves the result as artifact `abi-<head>-<merge-base>`, and, on a same-repository PR,
-# records it. `label` adds a new result through label-pr.yml. A fork PR's token is
-# read-only, so it records nothing and is not labeled: a maintainer adds the label, e.g.
-# with aws-c-common's scripts/remote_sync.py --pr.
+# `abi` looks in the PR's Actions cache for a result saved under `abi-<head>-<merge-base>`.
+# If there is one, it reuses it and skips the build, so a label or title edit does not
+# rebuild. Otherwise it runs the check, then saves the result to the cache and as an
+# artifact of the same name. Fork PRs can write both. `label` adds a new result through
+# label-pr.yml. A fork PR's token is read-only, so it is not labeled: a maintainer adds
+# the label, e.g. with aws-c-common's scripts/remote_sync.py --pr.
 #
 #   # .github/workflows/pre-merge-checks.yml
 #   name: Checks
@@ -50,14 +49,14 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     permissions:
       contents: read
-      statuses: write
+      pull-requests: read
     outputs:
-      label: ${{ steps.check.outputs.label || steps.recorded.outputs.label }}
+      label: ${{ steps.check.outputs.label || steps.saved.outputs.label }}
       fresh: ${{ steps.check.outputs.label != '' }}
       current: ${{ steps.current.outputs.current }}
     steps:
-      - name: Look up the recorded ABI result
-        id: recorded
+      - name: Find the merge-base
+        id: base
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -65,15 +64,28 @@ jobs:
         run: |
           set -euo pipefail
           MERGE_BASE="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha')"
-          DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                    --jq '.statuses[] | select(.context == "pre-merge/abi") | .description')"
-          LABEL=""
-          [[ "$DESC" =~ ^(patch|minor|needs-review)\ vs\ ${MERGE_BASE:0:12}$ ]] && LABEL="${BASH_REMATCH[1]}"
-          echo "Recorded ABI result for ${HEAD_SHA} vs ${MERGE_BASE:0:12}: ${LABEL:-none}"
-          { echo "label=${LABEL}"; echo "merge-base=${MERGE_BASE}"; } >> "$GITHUB_OUTPUT"
+          echo "merge-base=${MERGE_BASE}" >> "$GITHUB_OUTPUT"
+
+      # The PR's own cache, which fork PRs can also write, holds earlier results.
+      - name: Restore a saved ABI result
+        uses: actions/cache/restore@v4
+        with:
+          key: abi-${{ github.event.pull_request.head.sha }}-${{ steps.base.outputs.merge-base }}
+          path: ${{ runner.temp }}/abi
+
+      - name: Read the saved ABI result
+        id: saved
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_BASE: ${{ steps.base.outputs.merge-base }}
+        run: |
+          LABEL="$(cat "${RUNNER_TEMP}/abi/label" 2>/dev/null || true)"
+          [[ "$LABEL" =~ ^(patch|minor|needs-review)$ ]] || LABEL=""
+          echo "Saved ABI result for ${HEAD_SHA} vs ${MERGE_BASE:0:12}: ${LABEL:-none}"
+          echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR head
-        if: ${{ steps.recorded.outputs.label == '' }}
+        if: ${{ steps.saved.outputs.label == '' }}
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -83,36 +95,32 @@ jobs:
       # A step timeout fails the job, so the verdict still runs; a job timeout would
       # cancel the run.
       - name: Check ABI
-        if: ${{ steps.recorded.outputs.label == '' }}
+        if: ${{ steps.saved.outputs.label == '' }}
         id: check
         timeout-minutes: 50
         uses: awslabs/aws-crt-builder/.github/actions/check-abi@ci/pre-merge-no-creds
         with:
           lib-name: ${{ inputs.lib-name }}
-          base-ref: ${{ steps.recorded.outputs.merge-base }}
+          base-ref: ${{ steps.base.outputs.merge-base }}
 
-      - name: Save the ABI result
+      - name: Write the ABI result
         if: ${{ steps.check.outputs.label != '' }}
         env:
           LABEL: ${{ steps.check.outputs.label }}
         run: mkdir -p "${RUNNER_TEMP}/abi" && echo "$LABEL" > "${RUNNER_TEMP}/abi/label"
 
+      - name: Save the ABI result
+        if: ${{ steps.check.outputs.label != '' }}
+        uses: actions/cache/save@v4
+        with:
+          key: abi-${{ github.event.pull_request.head.sha }}-${{ steps.base.outputs.merge-base }}
+          path: ${{ runner.temp }}/abi
+
       - uses: actions/upload-artifact@v4
         if: ${{ steps.check.outputs.label != '' }}
         with:
-          name: abi-${{ github.event.pull_request.head.sha }}-${{ steps.recorded.outputs.merge-base }}
+          name: abi-${{ github.event.pull_request.head.sha }}-${{ steps.base.outputs.merge-base }}
           path: ${{ runner.temp }}/abi/label
-
-      - name: Record the ABI result
-        if: ${{ steps.check.outputs.label != '' && github.event.pull_request.head.repo.full_name == github.repository }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          LABEL: ${{ steps.check.outputs.label }}
-          MERGE_BASE: ${{ steps.recorded.outputs.merge-base }}
-        run: |
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f state=success -f context=pre-merge/abi -f "description=${LABEL} vs ${MERGE_BASE:0:12}" >/dev/null
 
       # A re-run of an old run must not relabel a PR that has moved on.
       - name: Check the PR head is still this commit
