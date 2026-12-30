@@ -29,7 +29,7 @@ env:
   CRT_CI_ROLE: ${{ secrets.CRT_CI_ROLE_ARN }}
   AWS_DEFAULT_REGION: us-east-1
   # Public registry for images CI pulls without AWS credentials (the `public` variants).
-  ECR_PUBLIC_REGISTRY: public.ecr.aws/aws-crt
+  ECR_PUBLIC_REGISTRY: public.ecr.aws/u4v9z9t1
 
 permissions:
   id-token: write # This is required for requesting the JWT

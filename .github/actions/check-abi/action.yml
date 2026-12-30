@@ -20,7 +20,7 @@ inputs:
   image-registry:
     description: 'Registry hosting the aws-crt-ubuntu-22-abi-x64 image. The default, ECR Public, needs no AWS credentials; a private ECR registry needs ECR pull access.'
     required: false
-    default: 'public.ecr.aws/aws-crt'
+    default: 'public.ecr.aws/u4v9z9t1'
   image-name:
     description: 'ABI docker image name (baked with the abi-compliance-checker toolchain).'
     required: false
