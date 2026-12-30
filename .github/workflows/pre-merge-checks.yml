@@ -54,6 +54,7 @@ jobs:
     outputs:
       label: ${{ steps.check.outputs.label || steps.recorded.outputs.label }}
       fresh: ${{ steps.check.outputs.label != '' }}
+      current: ${{ steps.current.outputs.current }}
     steps:
       - name: Look up the recorded ABI result
         id: recorded
@@ -113,6 +114,19 @@ jobs:
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f state=success -f context=pre-merge/abi -f "description=${LABEL} vs ${MERGE_BASE:0:12}" >/dev/null
 
+      # A re-run of an old run must not relabel a PR that has moved on.
+      - name: Check the PR head is still this commit
+        id: current
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          NOW="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid -q .headRefOid)"
+          [[ "$NOW" == "$HEAD_SHA" ]] || echo "::notice::#${PR} is now at ${NOW}; this run changes no labels"
+          echo "current=$([[ "$NOW" == "$HEAD_SHA" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   changelog:
     if: ${{ github.event_name == 'pull_request' && github.event.pull_request.state == 'open' }}
     runs-on: ${{ inputs.runs-on }}
@@ -146,7 +160,7 @@ jobs:
 
   label:
     needs: abi
-    if: ${{ needs.abi.outputs.fresh == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ needs.abi.outputs.fresh == 'true' && needs.abi.outputs.current == 'true' && github.event.pull_request.head.repo.full_name == github.repository }}
     permissions:
       pull-requests: write
     uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@ci/pre-merge-no-creds
@@ -171,12 +185,13 @@ jobs:
           CHANGELOG: ${{ needs.changelog.result }}
           LABEL: ${{ needs.abi.outputs.label }}
           FRESH: ${{ needs.abi.outputs.fresh }}
+          CURRENT: ${{ needs.abi.outputs.current }}
         run: |
           set -euo pipefail
           FAILED="$( { [[ "$ABI" == success ]] || echo abi; [[ "$CHANGELOG" == success ]] || echo changelog; } | paste -sd, | sed 's/,/, /g')"
           # On a same-repository PR, a new ABI result replaces the other release labels
           # and a failed ABI check removes them all.
-          if [[ "$SAME_REPO" == true && ( "$FRESH" == true || "$ABI" != success ) ]]; then
+          if [[ "$SAME_REPO" == true && "$CURRENT" == true && ( "$FRESH" == true || "$ABI" != success ) ]]; then
             REMOVE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name' \
                         | grep -xiE 'patch|minor|needs-review' | grep -vxiF -- "${LABEL:-none}" | paste -sd, || true)"
             [[ -z "$REMOVE" ]] || gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE"
