@@ -1,5 +1,5 @@
 name: 'Check ABI Compliance'
-description: 'Dump and compare the ABI of a C shared library between a head and a base ref, and output the implied label patch/minor/needs-review. Needs no AWS or registry credentials.'
+description: 'Dump and compare the ABI of a C shared library between a head and a base ref, and output the implied label patch/minor/needs-review. Needs no AWS credentials with the default public image.'
 
 inputs:
   lib-name:
@@ -10,7 +10,7 @@ inputs:
     required: false
     default: ''
   builder-version:
-    description: 'Builder version/channel used to build the library and its dependencies. Must support --install-only (v0.9.105 or later).'
+    description: 'Builder version/channel used to build the library and its dependencies. Also the tag of the ABI docker image. Must support --install-only (v0.9.105 or later).'
     required: false
     default: 'latest'
   builder-source:
@@ -21,10 +21,14 @@ inputs:
     description: 'Builder artifact host URL.'
     required: false
     default: 'https://d19elf31gohf1l.cloudfront.net'
-  base-image:
-    description: 'Base image of the toolchain image the action builds. Only ubuntu:22.04 is tested.'
+  image-registry:
+    description: 'Registry hosting the aws-crt-ubuntu-22-abi-x64 image. The default, ECR Public, needs no AWS credentials; a private ECR registry needs ECR pull access.'
     required: false
-    default: 'ubuntu:22.04'
+    default: 'public.ecr.aws/u4v9z9t1'
+  image-name:
+    description: 'ABI docker image name (baked with the abi-compliance-checker toolchain).'
+    required: false
+    default: 'aws-crt-ubuntu-22-abi-x64'
 
 outputs:
   label:
@@ -34,8 +38,8 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    # The consumer job must check out the head with fetch-depth: 0. The toolchain
-    # image is built here from public packages, so the job needs no credentials.
+    # The consumer job must check out the head with fetch-depth: 0, and, for a
+    # private ECR image-registry only, configure AWS creds with ECR pull access.
     - name: Run ABI check in container
       id: run_check
       shell: bash
@@ -46,7 +50,7 @@ runs:
         BUILDER_VERSION: ${{ inputs.builder-version }}
         BUILDER_SOURCE: ${{ inputs.builder-source }}
         BUILDER_HOST: ${{ inputs.builder-host }}
-        ABI_BASE_IMAGE: ${{ inputs.base-image }}
+        ABI_IMAGE: ${{ inputs.image-registry }}/${{ inputs.image-name }}:${{ inputs.builder-version }}
       # The last step fails the job unless run.sh exited 0.
       run: |
         rc=0

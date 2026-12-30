@@ -13,11 +13,11 @@ failed. The action does not label the PR itself; the
 
 ## What it does
 
-The action needs no AWS or registry credentials. `scripts/run.sh`:
+With the default public image the action needs no AWS credentials. `scripts/run.sh`:
 
-1. **Builds the toolchain image** from [`Dockerfile`](Dockerfile):
-   `abi-compliance-checker`, `abi-dumper`, `universal-ctags`, `cmake` and `g++`
-   from public Ubuntu packages.
+1. **Pulls the toolchain image** `aws-crt-ubuntu-22-abi-x64`
+   ([Dockerfile](../../docker-images/ubuntu-22-abi-x64/Dockerfile)) from ECR Public:
+   `abi-compliance-checker`, `abi-dumper`, `universal-ctags`, `cmake` and `g++`.
 2. **Runs the check in that image** — one `docker run` of `scripts/abi_check.sh`:
    1. **Download builder** — `builder.pyz`; building is the only part that needs
       builder, because builder owns the CRT dependency graph.
@@ -121,10 +121,11 @@ jobs:
 |-------|----------|---------|-------------|
 | `lib-name` | yes | — | Library name; maps to `lib<name>.so`. |
 | `base-ref` | no | _(none)_ | Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty: the tip of the PR base branch on a pull request, otherwise the merge-base with the default branch. |
-| `builder-version` | no | `latest` | Builder version/channel used to build. Must support `--install-only` (v0.9.105 or later). |
+| `builder-version` | no | `latest` | Builder version/channel used to build, and the image tag. Must support `--install-only` (v0.9.105 or later). |
 | `builder-source` | no | `releases` | `releases` for tags, `channels` for branch builds. |
 | `builder-host` | no | CloudFront URL | Builder artifact host. |
-| `base-image` | no | `ubuntu:22.04` | Base image of the toolchain image. Only `ubuntu:22.04` is tested. |
+| `image-registry` | no | `public.ecr.aws/u4v9z9t1` | Registry hosting the image. A private ECR registry needs ECR pull access. |
+| `image-name` | no | `aws-crt-ubuntu-22-abi-x64` | ABI docker image name. |
 
 ## The label
 
@@ -142,18 +143,17 @@ each report's own structured fields (see `gate.sh`):
 
 `needs-review` is informational by itself -- the check itself still passes. The
 [pre-merge checks](../../workflows/pre-merge-checks.yml) have a `verdict` job that
-fails when the ABI result is `needs-review`, whatever the PR's labels. Make that job a
-required check to block the merge.
+fails when the ABI result is `needs-review` until a person replaces the label with
+`patch` or `minor`. Make that job a required check to block the merge.
 
 ## Layout
 
 ```
 check-abi/
 ├── action.yml          # run.sh, upload artifacts, fail on no verdict
-├── Dockerfile          # the toolchain image
 ├── README.md
 └── scripts/
-    ├── run.sh          # build the image, docker run the orchestrator, read the label
+    ├── run.sh          # pull the image, docker run the orchestrator, read the label
     ├── abi_check.sh    # in-container orchestrator (build->dump->compare->report->gate)
     ├── build.sh        # resolve base ref, worktree, build both refs (parallel)
     ├── check_constants.sh  # removed enum constants abicc misses

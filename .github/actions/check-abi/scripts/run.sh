@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# run.sh - Run the ABI check with no registry or AWS credentials: build the
-# toolchain image from this action's Dockerfile, then run abi_check.sh inside it.
+# run.sh - Run the ABI check: pull the toolchain image (public by default, so no
+# AWS credentials), then run abi_check.sh inside it.
 # Works in a GitHub job or on any Linux host with bash 4.4+, docker, git and timeout.
 #
 # Inputs (env):
@@ -18,18 +18,19 @@
 #   BUILDER_VERSION    builder.pyz version or channel (default latest)
 #   BUILDER_SOURCE     releases | channels (default releases)
 #   BUILDER_HOST       builder artifact host
-#   ABI_BASE_IMAGE     base image for the toolchain image (default ubuntu:22.04)
+#   ABI_IMAGE          toolchain image (default
+#                      public.ecr.aws/u4v9z9t1/aws-crt-ubuntu-22-abi-x64:$BUILDER_VERSION)
 #   ABI_KEEP_CLONE     set to keep a clone this script made
 #
 # Prints "ABI_LABEL_RESULT::<label>" and, under GitHub Actions, writes label= to
-# $GITHUB_OUTPUT when the check exits 0; a clone or image build failure exits 2
+# $GITHUB_OUTPUT when the check exits 0; a clone or image pull failure exits 2
 # before that. Exit code is the check's exit code.
 
 set -uo pipefail
 
 ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB_NAME="${ABI_LIB_NAME:?ABI_LIB_NAME must be set}"
-IMAGE="check-abi:local"
+IMAGE="${ABI_IMAGE:-public.ecr.aws/u4v9z9t1/aws-crt-ubuntu-22-abi-x64:${BUILDER_VERSION:-latest}}"
 
 CLONE_DIR=""
 if [[ -z "${GITHUB_WORKSPACE:-}" ]]; then
@@ -42,8 +43,11 @@ if [[ -z "${GITHUB_WORKSPACE:-}" ]]; then
 fi
 export GITHUB_WORKSPACE
 
-echo "Building the ABI toolchain image"
-timeout 600 docker build --progress=plain -t "$IMAGE" --build-arg "BASE_IMAGE=${ABI_BASE_IMAGE:-ubuntu:22.04}" "$ACTION_DIR" >&2 || exit 2
+if [[ "$IMAGE" == *.dkr.ecr.* ]]; then
+  aws ecr get-login-password | docker login "${IMAGE%%/*}" -u AWS --password-stdin >&2 || exit 2
+fi
+echo "Pulling the ABI toolchain image ${IMAGE}"
+docker image inspect "$IMAGE" >/dev/null 2>&1 || timeout 600 docker pull -q "$IMAGE" >&2 || exit 2
 
 SUMMARY_MOUNT=()
 SUMMARY_ENV=()

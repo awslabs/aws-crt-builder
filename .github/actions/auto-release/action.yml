@@ -18,7 +18,7 @@ inputs:
     required: false
     default: 'minor'
   builder-version:
-    description: 'Builder version/channel used to build the library and its dependencies. "latest" tracks the most recent published builder release.'
+    description: 'Builder version/channel used to build the library and its dependencies. Also the tag of the ABI docker image. "latest" tracks the most recent published builder release.'
     required: false
     default: 'latest'
   dry-run:
