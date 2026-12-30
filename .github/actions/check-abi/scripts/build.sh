@@ -9,14 +9,14 @@
 # Inputs (env):
 #   ABI_LIB_NAME      library / project name passed to `builder build -p`
 #   ABI_BUILDER_PYZ   absolute path to the downloaded builder.pyz
-#   GITHUB_WORKSPACE  the PR head checkout (set by GitHub Actions)
+#   GITHUB_WORKSPACE  the head checkout (set by GitHub Actions, or by run.sh)
 #   GITHUB_BASE_REF   target branch name on pull_request events (may be empty)
 #   ABI_DEFAULT_BRANCH  repo default branch, used for the merge-base fallback
 #                      on push events. Defaults to 'main' when unset.
-#   ABI_BASE_REF      explicit base ref override (e.g. a previous release tag).
-#                      Takes precedence over GITHUB_BASE_REF/merge-base. Set by
-#                      the release workflow to diff "previous tag vs current
-#                      ref" instead of "PR base vs PR head".
+#   ABI_BASE_REF      explicit base ref override. Takes precedence over
+#                      GITHUB_BASE_REF/merge-base. The pre-merge checks set it to
+#                      the PR's merge-base; auto-release sets it to the previous
+#                      release tag.
 #
 # Outputs (appended to $GITHUB_ENV):
 #   ABI_BASE_WORKTREE  path to the base-ref git worktree

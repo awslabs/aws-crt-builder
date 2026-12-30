@@ -19,8 +19,8 @@ would produce far more releases than any of these libraries want.
    `0.7.5-beta`) is skipped rather than blocking automation: it's ignored and
    the last real stable release is used instead.
 2. **Check ABI** between that tag and the current ref, via
-   [`check-abi`](../check-abi)'s `base-ref` override (the same action/toolchain
-   PRs use for labeling, just pointed at a tag instead of a PR base).
+   [`check-abi`](../check-abi)'s `base-ref` input (the same action and toolchain
+   the pre-merge checks use, pointed at the tag instead of a PR's merge-base).
 3. **Compute the next version** (see
    [`scripts/compute-version-bump.sh`](scripts/compute-version-bump.sh) for the
    exact precedence):
@@ -50,11 +50,9 @@ Every case above explains itself in the run's job summary.
 
 ## Consumer requirements
 
-Same as `check-abi` (this action calls it internally):
-
-- **Configure AWS credentials** with ECR pull access and Secrets Manager read
-  access (`secretsmanager:GetSecretValue` on `deploy-key-secret-id`), so both
-  the ABI check's docker image can be pulled and the deploy key retrieved.
+- **Configure AWS credentials** with Secrets Manager read access
+  (`secretsmanager:GetSecretValue` on `deploy-key-secret-id`), so the deploy
+  key can be retrieved. The ABI check itself needs no credentials.
 - **Checkout with `fetch-depth: 0`** so tag history is available.
 - **Grant `contents: write`** so this action can create the release.
 - **Register a deploy key with write access** on the repo (Settings -> Deploy
@@ -106,7 +104,7 @@ jobs:
 | `version-file` | no | `VERSION` | Path to the file holding `major.minor.patch`. |
 | `major-pr-label` | no | `needs-review` | PR label that hard-fails the release if any merged PR since the previous tag carries it. Defense-in-depth against a label that shouldn't be merged in the first place. |
 | `minor-pr-label` | no | `minor` | PR label that forces a minor bump when the ABI is compatible. |
-| `builder-version` | no | `latest` | Builder version/channel; also the ABI docker image tag. `latest` tracks the most recent published builder release. |
+| `builder-version` | no | `latest` | Builder version/channel. `latest` tracks the most recent published builder release. |
 | `dry-run` | no | `false` | Compute and summarize the bump/version but write/commit/tag/publish nothing. |
 | `freeze-changelog` | no | `false` | Move every release outside the minor line being released from `CHANGELOG.md` into one `.changes/<oldest>-<newest>.md`. |
 | `override-abi-check` | no | `false` | Skip the ABI check and decide the bump from PR labels only: minor if any merged PR carries `minor-pr-label`, else patch. A `major-pr-label` PR still fails the release. |

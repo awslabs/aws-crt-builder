@@ -113,12 +113,12 @@ def _compute_label(rc, report_html, src_report_html, removed_constants_count):
 def _verdict_note(label, removed_constants_count):
     if label is None:
         return ('**ABI check ERRORED. No verdict was produced — the check could '
-                'not run, so no label was applied. See acc.log.**')
+                'not run. See acc.log.**')
     if label == 'needs-review':
         note = ('**Source (API) compatibility is broken.** Callers fail to '
-                'recompile against the new headers. This PR is labeled '
+                'recompile against the new headers. The ABI result is '
                 '`needs-review` -- a maintainer must confirm this is either an '
-                'intentional, acceptable break (and can be relabeled `minor`) '
+                'intentional, acceptable break (and can be accepted with `patch` or `minor`) '
                 'or should be reverted.')
         if removed_constants_count > 0:
             note += (' Includes {} removed macro/enum constant(s) that '
@@ -127,8 +127,8 @@ def _verdict_note(label, removed_constants_count):
         return note
     if label == 'minor':
         return ('**Binary compatibility changed, but source (API) compatibility '
-                'is intact.** This PR is labeled `minor`.')
-    return '**ABI and API are backward-compatible.** This PR is labeled `patch`.'
+                'is intact.** The ABI result is `minor`.')
+    return '**ABI and API are backward-compatible.** The ABI result is `patch`.'
 
 
 def _body_fragment(report_html):

@@ -1,0 +1,55 @@
+# Adds one existing label to a pull request. Fails if the repository has no such label;
+# does nothing if the pull request already has it. Caller:
+#
+#   jobs:
+#     label:
+#       permissions: { pull-requests: write }
+#       uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@main
+#       with: { pr: 123, label: patch }
+name: Label PR
+
+on:
+  workflow_call:
+    inputs:
+      repo:
+        description: 'Repository as owner/name. Defaults to the calling repository; the job token can only edit the calling repository.'
+        required: false
+        type: string
+        default: ''
+      pr:
+        description: 'Pull request number.'
+        required: true
+        type: number
+      label:
+        description: 'Label to add. It must already exist in the repository.'
+        required: true
+        type: string
+    outputs:
+      label:
+        description: 'The label now on the pull request.'
+        value: ${{ jobs.label.outputs.label }}
+
+jobs:
+  label:
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+    outputs:
+      label: ${{ steps.add.outputs.label }}
+    steps:
+      - id: add
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ inputs.repo || github.repository }}
+          PR: ${{ inputs.pr }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/labels/$(jq -rn --arg l "$LABEL" '$l | @uri')" --silent \
+            || { echo "::error::${REPO} has no label '${LABEL}'"; exit 1; }
+          if gh pr view "$PR" --repo "$REPO" --json labels -q '.labels[].name' | grep -qxiF -- "$LABEL"; then
+            echo "#${PR} already has '${LABEL}'"
+          else
+            gh pr edit "$PR" --repo "$REPO" --add-label "$LABEL"
+          fi
+          echo "label=${LABEL}" >> "$GITHUB_OUTPUT"

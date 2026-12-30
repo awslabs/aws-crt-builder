@@ -60,9 +60,10 @@ runs:
   using: 'composite'
   steps:
     # The consumer workflow must checkout with fetch-depth: 0 (all tags/history
-    # needed for git describe / the ABI diff / gh pr list) and configure AWS
-    # credentials with ECR pull access, same as check-abi's own consumer
-    # requirements -- this action calls check-abi as its ABI-diff step below.
+    # needed for git describe / the ABI diff / gh pr list), same as check-abi's
+    # own consumer requirements -- this action calls check-abi as its ABI-diff
+    # step below -- and configure AWS credentials with Secrets Manager read
+    # access for the deploy key.
     - name: Resolve previous release tag
       id: resolve
       shell: bash
